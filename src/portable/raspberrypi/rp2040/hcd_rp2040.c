@@ -34,7 +34,10 @@
 //--------------------------------------------------------------------+
 
 // Host mode uses one shared endpoint register for non-interrupt endpoint
-static hw_endpoint_t  ep_pool[USB_MAX_ENDPOINTS];
+// Entry 0 is EP0 of address 0. The others aren't tied to the hardware's endpoints: one for each device's and hub's EP0,
+// one for each interrupt endpoint the hardware can poll, and some for bulk endpoints.
+  #define EP_POOL_BULK 4
+static hw_endpoint_t  ep_pool[1 + CFG_TUH_DEVICE_MAX + CFG_TUH_HUB + USB_HOST_INTERRUPT_ENDPOINTS + EP_POOL_BULK];
 static hw_endpoint_t *epx = &ep_pool[0]; // current active endpoint
 
   #ifndef HAS_STOP_EPX_ON_NAK
@@ -683,6 +686,19 @@ bool hcd_edpt_open(uint8_t rhport, uint8_t dev_addr, const tusb_desc_endpoint_t 
   }
   TU_ASSERT(ep);
 
+  uint8_t int_idx = 0;
+  if (ep_desc->bmAttributes.xfer == TUSB_XFER_INTERRUPT) {
+    // from 15 interrupt endpoints pool; not from INT_EP_CTRL, which an abort clears while it keeps the slot
+    uint32_t used = 0;
+    for (size_t i = 0; i < TU_ARRAY_SIZE(ep_pool); i++) {
+      used |= TU_BIT(ep_pool[i].interrupt_num);
+    }
+    while (int_idx < USB_HOST_INTERRUPT_ENDPOINTS && tu_bit_test(used, 1 + int_idx)) {
+      int_idx++;
+    }
+    TU_ASSERT(int_idx < USB_HOST_INTERRUPT_ENDPOINTS);
+  }
+
   const uint8_t  ep_addr         = ep_desc->bEndpointAddress;
   const uint16_t max_packet_size = tu_edpt_packet_size(ep_desc);
 
@@ -696,19 +712,7 @@ bool hcd_edpt_open(uint8_t rhport, uint8_t dev_addr, const tusb_desc_endpoint_t 
   if (ep->transfer_type != TUSB_XFER_INTERRUPT) {
     ep->dpram_buf = usbh_dpram->epx_data;
   } else {
-    // from 15 interrupt endpoints pool; not from INT_EP_CTRL, which an abort clears while it keeps the slot
-    uint32_t used = 0;
-    for (size_t i = 0; i < TU_ARRAY_SIZE(ep_pool); i++) {
-      used |= TU_BIT(ep_pool[i].interrupt_num);
-    }
-    uint8_t int_idx;
-    for (int_idx = 0; int_idx < USB_HOST_INTERRUPT_ENDPOINTS; int_idx++) {
-      if (!tu_bit_test(used, 1 + int_idx)) {
-        ep->interrupt_num = int_idx + 1;
-        break;
-      }
-    }
-    assert(int_idx < USB_HOST_INTERRUPT_ENDPOINTS);
+    ep->interrupt_num = int_idx + 1;
     assert(ep_desc->bInterval > 0);
 
     uint8_t interval = tuh_interval_override_cb ? tuh_interval_override_cb(dev_addr, ep_addr, ep_desc->bInterval) : 0;
